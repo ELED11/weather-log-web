@@ -1,4 +1,5 @@
-import { fetchWeather } from './weather.js';
+import { fetchWeather, distanceKm } from './weather.js';
+import { fetchSpot, fetchStation, fetchAlerts, findArea } from './spot.js';
 import { allChecks, addCheck, addMany } from './store.js';
 
 const $ = id => document.getElementById(id);
@@ -14,15 +15,15 @@ const required = k => { const m = Number(k.slice(5, 7)); return m >= 5 && m <= 9
 
 let checks = [], busy = false;
 let times = [];
-let area = null, areas = [];
+let place = null, areas = [], places = [];
 try {
   times = JSON.parse(localStorage.getItem('times')) ?? [];
-  area = JSON.parse(localStorage.getItem('area'));
+  place = JSON.parse(localStorage.getItem('place'));
 } catch { /* storage off */ }
 
 const rows = pairs => `<dl>${pairs.filter(Boolean).map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl>`;
-const checkRow = c => `<li><a href="#check-${esc(c.id)}"><span><b>${esc(clock(c.time))}</b><small>${esc(c.snapshot.locationName)}</small></span>
-  <span class="end"><b>${esc(temp(c.snapshot.currentTempC) ?? '–')}</b><small>${esc(c.snapshot.currentCondition ?? '')}</small></span></a></li>`;
+const checkRow = c => `<li><a href="#check-${esc(c.id)}"><span><b>${esc(clock(c.time))}</b><small>${esc((c.place ?? c.area).name)}</small></span>
+  <span class="end"><b>${esc(temp(c.spot?.nowC ?? c.station?.tempC ?? c.snapshot.currentTempC) ?? '–')}</b><small>${esc(c.snapshot.currentCondition ?? '')}</small></span></a></li>`;
 
 function home() {
   const now = new Date(), key = dayKey(now), done = checks.filter(c => c.day === key), need = required(key);
@@ -31,8 +32,8 @@ function home() {
   $('countLabel').textContent = done.length >= need ? 'checks done. Today is covered.' : `check${need > 1 ? 's' : ''} done today`;
   document.body.classList.toggle('covered', done.length >= need);
   $('pips').innerHTML = Array.from({ length: Math.max(need, done.length) }, (_, i) => `<i class="${i < done.length ? 'on' : ''}"></i>`).join('');
-  $('area').innerHTML = area ? `Monitoring <b>${esc(area.name)}</b> <a href="#area">Change</a>` : '';
-  if (!busy) $('go').textContent = area ? 'Check weather now' : 'Choose your area';
+  $('area').innerHTML = place ? `Monitoring <b>${esc(place.name)}</b> <a href="#area">Change</a>` : '';
+  if (!busy) $('go').textContent = place ? 'Check weather now' : 'Choose your township';
   const hm = `${pad(now.getHours())}:${pad(now.getMinutes())}`, next = times.find(t => t > hm);
   $('next').textContent = !times.length ? '' : next ? `Next planned check: ${label(next)}` : 'No more planned checks today';
   $('today').innerHTML = done.map(checkRow).join('') || '<li class="none">No checks yet today</li>';
@@ -52,6 +53,22 @@ function history() {
   }).join('')}`;
 }
 
+const amount = p => [p.snowMm && `snow about ${p.snowMm < 0.5 ? 'a trace' : `${Math.round(p.snowMm)} cm`} (${p.snowMm} mm melted)`,
+  p.rainMm && `rain ${p.rainMm} mm`, p.freezingMm && `freezing rain ${p.freezingMm} mm`, p.otherMm && `ice pellets or mixed ${p.otherMm} mm`].filter(Boolean).join(', ') || 'None forecast';
+
+function spotSection(c, when) {
+  if (!c.place) return ''; // checks made before exact-spot forecasts
+  const s = c.spot, st = c.station;
+  const measured = st ? [['Nearest official station', `${st.name.toLowerCase().replace(/\b[a-z]/g, x => x.toUpperCase())}, ${st.km} km away`],
+    ['Measured temperature', temp(st.tempC)], st.windKmh !== null && ['Measured wind', `${st.windKmh} km/h`], ['Measured at', when(st.time)]]
+    : [['Nearest official station', 'No reading available']];
+  if (!s) return `<section><h2>Your area right now</h2><p class="warn">The exact-spot forecast wasn't available for this check. The official area forecast below was saved.</p>${rows(measured)}</section>`;
+  return `<section><h2>Your area right now</h2>${rows([['Estimated temperature', temp(s.nowC)], ...measured])}</section>`
+    + s.periods.map(p => `<section><h2>${p.day === 'today' ? 'Rest of today' : 'Tomorrow'} in your area</h2>${rows([['High', temp(p.highC)], ['Low', temp(p.lowC)],
+      ['Precipitation', amount(p)], ['Max gust', p.maxGustKmh ? `${p.maxGustKmh} km/h` : 'No gusts forecast'], !p.whole && ['Forecast ends', when(p.until)]])}</section>`).join('')
+    + `<details><summary>Hour by hour</summary>${rows(s.hourly.map(h => [when(h.time), `${temp(h.tempC)}${h.gustKmh ? `, gusts ${h.gustKmh} km/h` : ''}`]))}</details>`;
+}
+
 function detail(c) {
   if (!c) return '<h1>Check not found</h1>';
   const s = c.snapshot, old = s.observedAt && Date.parse(c.time) - Date.parse(s.observedAt) > 3 * 3600e3;
@@ -63,34 +80,41 @@ function detail(c) {
     ['Max gust', p.maxGustKmh ? `${p.maxGustKmh} km/h` : 'No gusts forecast']])}<p>${esc(p.summary)}</p>`).join('') || '<p>No forecast periods</p>'}</section>`;
   return `<h1>${esc(clock(c.time))}</h1><p>${esc(longDay(c.day))}</p>
     ${s.warnings.length ? `<p class="warn"><b>In effect:</b> ${esc(s.warnings.join(', '))}</p>` : ''}
-    <section><h2>Right now</h2>${rows([['Temperature', temp(s.currentTempC) ?? 'Not reported'], ['Conditions', s.currentCondition ?? 'Not reported'],
+    ${spotSection(c, when)}${c.place ? `<h1 class="split">Official area forecast</h1><p>Written by Environment Canada for ${esc(s.locationName)}.</p>` : ''}
+    <section><h2>Reported conditions</h2>${rows([['Temperature', temp(s.currentTempC) ?? 'Not reported'], ['Conditions', s.currentCondition ?? 'Not reported'],
       ['Wind', s.currentWindKmh === null ? 'Not reported' : `${s.currentWindKmh} km/h`], ['Wind gust', s.currentGustKmh ? `${s.currentGustKmh} km/h` : 'None reported'],
       ['Station', s.stationName ?? 'Not reported'], ['Observed', when(s.observedAt) + (old ? ' (over 3 hours old)' : '')]])}</section>
     ${day('Today', 'today')}${day('Tomorrow', 'tomorrow')}
     <section><h2>Proof</h2>${rows([['Phone time', when(c.time)], ['Environment Canada time', when(c.serverTime)],
-      ['Monitored area', c.area.name], ['Region', c.area.region],
+      ['Monitored', c.place ? c.place.name : c.area.name], c.place && ['Spot', `${c.place.lat.toFixed(4)}, ${c.place.lon.toFixed(4)}`],
+      c.spot && ['Exact-spot forecast', `${c.spot.model} model, run ${when(c.spot.run)}, grid point ${c.spot.gridKm} km away`],
+      ['Official forecast area', `${c.area.name} (${c.area.region})`],
       c.sourceId !== c.area.id && ['Forecast from', `${s.locationName}, ${Math.round(c.distanceKm)} km away, because the forecast for ${c.area.name} was outdated`], ['Forecast issued', when(s.forecastIssuedAt)]])}
     <details><summary>Original Environment Canada record</summary><pre>${esc(JSON.stringify(JSON.parse(c.raw), null, 1))}</pre></details></section>`;
 }
 
 function settings() {
-  return `<h1>Settings</h1><section><h2>Your area</h2><p>${area ? esc(area.name) : 'Not chosen yet'}. <a href="#area">${area ? 'Change' : 'Choose'}</a></p></section><section><h2>Planned check times</h2><p>The main screen shows which one is next. This app can't send alerts, so set phone alarms if you want reminders.</p>
+  return `<h1>Settings</h1><section><h2>Your township</h2><p>${place ? esc(place.name) : 'Not chosen yet'}. <a href="#area">${place ? 'Change' : 'Choose'}</a></p></section><section><h2>Planned check times</h2><p>The main screen shows which one is next. This app can't send alerts, so set phone alarms if you want reminders.</p>
     <ul>${times.map(t => `<li class="time"><b>${esc(label(t))}</b><button class="plain" data-remove="${esc(t)}">Remove</button></li>`).join('') || '<li class="none">None set</li>'}</ul>
     <form id="addTime"><label for="newTime">Add a time</label><input id="newTime" type="time" required><button>Add</button></form></section>
     <section><h2>Copies of your log</h2><p>Your checks are stored only on this phone. Save a backup somewhere else regularly, such as Files or email.</p>
     <button id="csv">Export spreadsheet</button><button id="backup">Save full backup</button>
-    <label class="file">Restore from a backup<input id="restore" type="file" accept=".json,application/json"></label><p id="note" role="status"></p></section>`;
+    <label class="file">Restore from a backup<input id="restore" type="file" accept=".json,application/json"></label><p id="note" role="status"></p></section>${CREDIT}`;
 }
 
+const CREDIT = `<p class="credit">Data Source: Environment and Climate Change Canada, under its <a href="https://eccc-msc.github.io/open-data/licence/readme_en/">Data Services End-use Licence</a>. Not endorsed by Environment Canada. Place names: Natural Resources Canada, <a href="https://open.canada.ca/en/open-government-licence-canada">Open Government Licence – Canada</a>.</p>`;
+
 function areaPage() {
-  return `<h1>Your area</h1><p>Pick the area you're responsible for monitoring. Every check uses it, wherever you are.</p>
-    <label for="find">Search Ontario areas</label><input id="find" type="search" autocomplete="off" placeholder="Town or region"><ul id="areas">${areaList('')}</ul>`;
+  return `<h1>Your township</h1><p>Pick the municipality you're responsible for. Every check gets the forecast for the middle of it, wherever you are.</p>
+    <label for="find">Search Ontario municipalities</label><input id="find" type="search" autocomplete="off" placeholder="Township, town or district"><ul id="areas">${areaList('')}</ul>
+    <h2>Want a different spot?</h2><p>Stand where you want the forecast for, such as your yard or a trouble spot, and save it once.</p><button id="here">Use the spot I'm at now</button><p id="hereNote" role="alert"></p>`;
 }
 function areaList(text) {
   const words = text.toLowerCase().split(/\s+/).filter(Boolean);
-  return areas.filter(a => words.every(w => `${a.name} ${a.region}`.toLowerCase().includes(w)))
-    .map(a => `<li><button class="pick" data-area="${esc(a.id)}"><b>${esc(a.name)}</b><small>${esc(a.region)}</small></button></li>`).join('')
-    || '<li class="none">No match. Try a nearby town, or the county.</li>';
+  if (!words.length) return '<li class="none">Type a name to see matches.</li>';
+  return places.filter(p => words.every(w => `${p.name} ${p.county}`.toLowerCase().includes(w))).slice(0, 40)
+    .map(p => `<li><button class="pick" data-place="${esc(p.id)}"><b>${esc(p.name)}</b><small>${esc(p.county)}</small></button></li>`).join('')
+    || '<li class="none">No match. Try a nearby town, or your district.</li>';
 }
 
 function route() {
@@ -103,15 +127,21 @@ function route() {
 
 async function checkNow() {
   if (busy) return;
-  if (!area) { location.hash = 'area'; return; }
+  if (!place) { location.hash = 'area'; return; }
   busy = true; $('go').disabled = true; $('error').textContent = '';
   try {
     $('go').textContent = 'Getting the weather…';
-    const w = await fetchWeather(area);
+    const area = areas.find(a => a.id === place.area);
+    if (!area) throw new Error("The app didn't load fully. Close it, open it again with signal, and retry. Nothing was saved.");
+    const started = new Date(), skip = () => null;
+    const [w, spot, station, alerts] = await Promise.all([fetchWeather(area),
+      fetchSpot(place, started, n => { $('go').textContent = `Getting the weather… ${n}%`; }).catch(skip),
+      fetchStation(place, started).catch(skip), fetchAlerts(place, started).catch(skip)]);
+    if (alerts) w.snapshot.warnings = alerts;
     const now = new Date();
     const check = { id: `${now.getTime()}-${Math.random().toString(36).slice(2, 8)}`, time: now.toISOString(), day: dayKey(now),
       timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-      area: { ...area }, ...w };
+      place: { ...place }, area: { ...area }, spot, station, ...w };
     try { await addCheck(check); } catch { throw new Error("The phone couldn't save this check. Free up some storage and try again."); }
     checks = await allChecks();
     navigator.storage?.persist?.().catch(() => {});
@@ -134,11 +164,15 @@ function csv() {
   const cell = v => { let s = String(v ?? ''); if (/^[=+@\t]/.test(s) || (/^-/.test(s) && isNaN(s))) s = `'${s}`; return `"${s.replace(/"/g, '""')}"`; };
   const join = (c, day, get) => c.snapshot.periods.filter(p => p.day === day).map(p => `${p.name}: ${get(p)}`).join(' | ');
   const temps = p => [p.highC !== null && `high ${p.highC}`, p.lowC !== null && `low ${p.lowC}`].filter(Boolean).join(', ');
-  const cols = [['Date', c => c.day], ['Time', c => clock(c.time)], ['Time zone', c => c.timeZone], ['Monitored area', c => c.area.name],
-    ['Forecast from', c => c.snapshot.locationName], ['Forecast issued', c => c.snapshot.forecastIssuedAt], ['Current temp C', c => c.snapshot.currentTempC],
+  const spot = (c, day, get) => { const p = c.spot?.periods.find(x => x.day === day); return p ? get(p) : ''; };
+  const cols = [['Date', c => c.day], ['Time', c => clock(c.time)], ['Time zone', c => c.timeZone], ['Monitored', c => (c.place ?? c.area).name],
+    ['Estimated temp now C', c => c.spot?.nowC], ['Nearest station', c => c.station && `${c.station.name}, ${c.station.km} km`], ['Station temp C', c => c.station?.tempC],
+    ...[['today', 'Rest of today'], ['tomorrow', 'Tomorrow']].flatMap(([d, n]) => [[`${n} high C`, c => spot(c, d, p => p.highC)], [`${n} low C`, c => spot(c, d, p => p.lowC)],
+      [`${n} precipitation`, c => spot(c, d, amount)], [`${n} max gust km/h`, c => spot(c, d, p => p.maxGustKmh ?? 'none forecast')]]),
+    ['Official forecast area', c => c.snapshot.locationName], ['Forecast issued', c => c.snapshot.forecastIssuedAt], ['Reported temp C', c => c.snapshot.currentTempC],
     ['Conditions', c => c.snapshot.currentCondition], ['Current gust km/h', c => c.snapshot.currentGustKmh], ['Warnings', c => c.snapshot.warnings.join('; ')],
-    ...['today', 'tomorrow'].flatMap(d => [[`${d} temps C`, c => join(c, d, temps)], [`${d} precipitation`, c => join(c, d, p => p.precipTypes.join(', ') || 'none forecast')],
-      [`${d} amount`, c => join(c, d, p => p.precipAmount ?? 'No amount forecast')], [`${d} max gust km/h`, c => join(c, d, p => p.maxGustKmh ?? 'none forecast')]])];
+    ...['today', 'tomorrow'].flatMap(d => [[`Official ${d} temps C`, c => join(c, d, temps)], [`Official ${d} precipitation`, c => join(c, d, p => p.precipTypes.join(', ') || 'none forecast')],
+      [`Official ${d} amount`, c => join(c, d, p => p.precipAmount ?? 'No amount forecast')], [`Official ${d} max gust km/h`, c => join(c, d, p => p.maxGustKmh ?? 'none forecast')]])];
   return '\ufeff' + [cols.map(c => cell(c[0])), ...[...checks].reverse().map(k => cols.map(c => cell(c[1](k))))].map(r => r.join(',')).join('\r\n');
 }
 
@@ -146,7 +180,9 @@ async function restore(file) {
   try {
     const list = JSON.parse(await file.text()).checks, have = new Set(checks.map(c => c.id));
     const good = c => c && [c.id, c.time, c.day, c.raw].every(x => typeof x === 'string') && !isNaN(Date.parse(c.time)) && /^\d{4}-\d\d-\d\d$/.test(c.day)
-      && [c.area?.id, c.area?.name, c.area?.region].every(x => typeof x === 'string') && Number.isFinite(c.distanceKm) && Array.isArray(c.snapshot?.periods) && Array.isArray(c.snapshot?.warnings);
+      && [c.area?.id, c.area?.name, c.area?.region].every(x => typeof x === 'string') && Number.isFinite(c.distanceKm)
+      && (!c.place || (typeof c.place.name === 'string' && Number.isFinite(c.place.lat) && Number.isFinite(c.place.lon)))
+      && (!c.spot || (Array.isArray(c.spot.periods) && Array.isArray(c.spot.hourly))) && (!c.station || typeof c.station.name === 'string') && Array.isArray(c.snapshot?.periods) && Array.isArray(c.snapshot?.warnings);
     if (!list.every(good)) throw 0;
     const fresh = list.filter(c => !have.has(c.id) && have.add(c.id));
     await addMany(fresh); checks = await allChecks();
@@ -160,14 +196,31 @@ function setTimes(t) {
   route();
 }
 
+function setPlace(p) {
+  place = p;
+  try { localStorage.setItem('place', JSON.stringify(place)); } catch { /* storage off */ }
+  location.hash = '';
+}
+
+function useHere() {
+  const note = t => { if ($('hereNote')) $('hereNote').textContent = t; };
+  if (!navigator.geolocation) return note("This browser can't share your location.");
+  note('Finding you…');
+  navigator.geolocation.getCurrentPosition(async ({ coords }) => {
+    const lat = Number(coords.latitude.toFixed(4)), lon = Number(coords.longitude.toFixed(4));
+    if (lat < 41.6 || lat > 56.9 || lon < -95.2 || lon > -74.3) return note('That spot is outside Ontario.');
+    const near = places.reduce((a, b) => distanceKm(lat, lon, b.lat, b.lon) < distanceKm(lat, lon, a.lat, a.lon) ? b : a);
+    const area = await findArea({ lat, lon }, areas);
+    setPlace({ id: 'here', name: `Spot near ${near.name}`, county: near.county, lat, lon, area: area.id });
+  }, e => note(e.code === 1 ? 'Location is turned off for this app. Allow it in your phone settings, or pick a township above.' : "Couldn't get your location. Try again outside, or pick a township above."),
+  { enableHighAccuracy: true, timeout: 30000, maximumAge: 0 });
+}
+
 $('go').onclick = checkNow;
 $('view').addEventListener('click', e => {
-  const t = e.target, pick = t.closest('[data-area]');
-  if (pick) {
-    area = areas.find(a => a.id === pick.dataset.area);
-    try { localStorage.setItem('area', JSON.stringify(area)); } catch { /* storage off */ }
-    location.hash = '';
-  }
+  const t = e.target, pick = t.closest('[data-place]');
+  if (pick) setPlace(places.find(p => p.id === pick.dataset.place));
+  if (t.id === 'here') useHere();
   if (t.dataset.remove) setTimes(times.filter(x => x !== t.dataset.remove));
   if (t.id === 'csv') give(`weather-checks-${dayKey(new Date())}.csv`, 'text/csv', csv());
   if (t.id === 'backup') give(`weather-backup-${dayKey(new Date())}.json`, 'application/json', JSON.stringify({ app: 'road-weather-log', version: 1, checks }));
@@ -181,6 +234,6 @@ setInterval(() => { if (!location.hash) home(); }, 30000);
 
 $('install').hidden = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 navigator.serviceWorker?.register('sw.js').catch(() => {});
-try { areas = await (await fetch('areas.json')).json(); } catch { /* the list shows as empty */ }
+try { [areas, places] = await Promise.all(['areas.json', 'places.json'].map(async f => (await fetch(f)).json())); } catch { /* the list shows as empty */ }
 try { checks = await allChecks(); } catch { $('error').textContent = "This browser isn't letting the app save. Turn off private browsing before you check."; }
 route();

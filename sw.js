@@ -1,6 +1,6 @@
 // Lets the app open without signal. Weather is never cached.
-const NAME = 'rwl-2';
-const FILES = ['./', 'app.js', 'weather.js', 'store.js', 'areas.json', 'style.css', 'manifest.webmanifest', 'icon-180.png', 'icon-512.png'];
+const NAME = 'rwl-3';
+const FILES = ['./', 'app.js', 'weather.js', 'store.js', 'areas.json', 'places.json', 'spot.js', 'style.css', 'manifest.webmanifest', 'icon-180.png', 'icon-512.png'];
 self.addEventListener('install', e => e.waitUntil(caches.open(NAME).then(c => c.addAll(FILES)).then(() => self.skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil(caches.keys()
   .then(ks => Promise.all(ks.filter(k => k.startsWith('rwl-') && k !== NAME).map(k => caches.delete(k)))).then(() => self.clients.claim())));

@@ -49,3 +49,6 @@ form button{width:auto;margin:0}
 input[type=time],input[type=search]{width:100%;font:inherit;min-height:48px;border:2px solid var(--line);border-radius:12px;padding:0 12px;background:var(--bg);color:var(--ink)}
 summary{min-height:44px;display:flex;align-items:center;color:var(--link);cursor:pointer}
 pre{overflow:auto;font-size:13px;overflow-wrap:normal}
+.split{margin-top:44px;font-size:26px}
+.credit{margin-top:32px;font-size:14px;color:var(--soft)}
+#here{background:none;color:var(--link);border:2px solid currentColor}

@@ -87,7 +87,7 @@ export function parse(feature, now = new Date()) {
 
 async function getFeatures(query) {
   try {
-    const res = await fetch(`${ENDPOINT}?f=json&lang=en&${query}`, { cache: 'no-store', signal: AbortSignal.timeout(45000) });
+    const res = await fetch(`${ENDPOINT}?f=json&lang=en&${query}`, { signal: AbortSignal.timeout(45000) });
     if (!res.ok) throw new Error(`status ${res.status}`);
     const data = await res.json();
     if (!Array.isArray(data.features)) throw new Error('no features');
