@@ -15,10 +15,13 @@ const required = k => { const m = Number(k.slice(5, 7)); return m >= 5 && m <= 9
 
 let checks = [], busy = false;
 let times = [];
+let copied = null, snoozed = null; // when the last full backup was saved, and when to nudge again after "Remind me in a week"
 let place = null, areas = [], places = [];
 try {
   times = JSON.parse(localStorage.getItem('times')) ?? [];
   place = JSON.parse(localStorage.getItem('place'));
+  copied = localStorage.getItem('copied');
+  snoozed = localStorage.getItem('snoozed');
 } catch { /* storage off */ }
 
 const rows = pairs => `<dl>${pairs.filter(Boolean).map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl>`;
@@ -34,10 +37,34 @@ function home() {
   $('pips').innerHTML = Array.from({ length: Math.max(need, done.length) }, (_, i) => `<i class="${i < done.length ? 'on' : ''}"></i>`).join('');
   $('area').innerHTML = place ? `Monitoring <b>${esc(place.name)}</b> <a href="#area">Change</a>` : '';
   if (!busy) $('go').textContent = place ? 'Check weather now' : 'Choose your township';
+  $('nudge').hidden = !copyDue(now);
+  $('nudgeText').textContent = `${copied ? `Your last backup was ${shortDate(copied)}.` : "You haven't saved a backup yet."} Your checks are only on this phone, so keep a copy somewhere safe, such as iCloud Drive or email.`;
   const hm = `${pad(now.getHours())}:${pad(now.getMinutes())}`, next = times.find(t => t > hm);
   $('next').textContent = !times.length ? '' : next ? `Next planned check: ${label(next)}` : 'No more planned checks today';
   $('today').innerHTML = done.map(checkRow).join('') || '<li class="none">No checks yet today</li>';
 }
+
+/** A copy is due three months after the last backup, or after the first check if there has never been one. */
+function copyDue(now) {
+  if (!checks.length || (copied && checks[0].time <= copied) || (snoozed && now < new Date(snoozed))) return false;
+  const due = new Date(copied ?? checks.at(-1).time);
+  due.setMonth(due.getMonth() + 3);
+  return now >= due;
+}
+const shortDate = t => new Date(t).toLocaleDateString('en-CA', { dateStyle: 'long' });
+
+function remember(key, value) {
+  if (key === 'copied') copied = value; else snoozed = value;
+  try { localStorage.setItem(key, value); } catch { /* storage off */ }
+}
+
+async function backup() {
+  const now = new Date();
+  const ok = await give(`weather-backup-${dayKey(now)}.json`, 'application/json', JSON.stringify({ app: 'road-weather-log', version: 1, checks }));
+  if (ok) remember('copied', now.toISOString());
+  return ok;
+}
+
 const label = t => { const [h, m] = t.split(':'); return clock(new Date(2000, 0, 1, h, m)); };
 
 function history() {
@@ -93,11 +120,14 @@ function detail(c) {
     <details><summary>Original Environment Canada record</summary><pre>${esc(JSON.stringify(JSON.parse(c.raw), null, 1))}</pre></details></section>`;
 }
 
+const lastCopy = () => copied ? `Last full backup: ${esc(shortDate(copied))}` : 'No full backup saved yet';
+
 function settings() {
   return `<h1>Settings</h1><section><h2>Your township</h2><p>${place ? esc(place.name) : 'Not chosen yet'}. <a href="#area">${place ? 'Change' : 'Choose'}</a></p></section><section><h2>Planned check times</h2><p>The main screen shows which one is next. This app can't send alerts, so set phone alarms if you want reminders.</p>
     <ul>${times.map(t => `<li class="time"><b>${esc(label(t))}</b><button class="plain" data-remove="${esc(t)}">Remove</button></li>`).join('') || '<li class="none">None set</li>'}</ul>
     <form id="addTime"><label for="newTime">Add a time</label><input id="newTime" type="time" required><button>Add</button></form></section>
-    <section><h2>Copies of your log</h2><p>Your checks are stored only on this phone. Save a backup somewhere else regularly, such as Files or email.</p>
+    <section><h2>Copies of your log</h2><p>Your checks are stored only on this phone. The app reminds you to save a full backup every three months. Keep it somewhere else, such as iCloud Drive or email.</p>
+    <p id="lastCopy">${lastCopy()}</p>
     <button id="csv">Export spreadsheet</button><button id="backup">Save full backup</button>
     <label class="file">Restore from a backup<input id="restore" type="file" accept=".json,application/json"></label><p id="note" role="status"></p></section>${CREDIT}`;
 }
@@ -151,13 +181,15 @@ async function checkNow() {
   route();
 }
 
+/** Resolves to false if the person closed the share sheet without choosing anything. */
 async function give(name, type, text) {
   const file = new File([text], name, { type });
   if (navigator.canShare?.({ files: [file] })) {
-    try { await navigator.share({ files: [file] }); return; } catch (e) { if (e.name === 'AbortError') return; }
+    try { await navigator.share({ files: [file] }); return true; } catch (e) { if (e.name === 'AbortError') return false; }
   }
   const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(file), download: name });
   a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  return true;
 }
 
 function csv() {
@@ -186,6 +218,8 @@ async function restore(file) {
     if (!list.every(good)) throw 0;
     const fresh = list.filter(c => !have.has(c.id) && have.add(c.id));
     await addMany(fresh); checks = await allChecks();
+    // Everything here is in that file, so it counts as a copy up to its newest check.
+    if (list.length && checks.length === new Set(list.map(c => c.id)).size && !(copied > checks[0].time)) remember('copied', checks[0].time);
     $('note').textContent = `Restored ${fresh.length} check${fresh.length === 1 ? '' : 's'}. ${list.length - fresh.length} already here.`;
   } catch { $('note').textContent = "That file couldn't be restored. Pick a full backup saved from this app."; }
 }
@@ -217,13 +251,15 @@ function useHere() {
 }
 
 $('go').onclick = checkNow;
+$('nudgeSave').onclick = async () => { if (await backup()) $('saved').textContent = "Backup saved. You'll be reminded again in three months."; home(); };
+$('nudgeLater').onclick = () => { remember('snoozed', new Date(Date.now() + 7 * 864e5).toISOString()); home(); };
 $('view').addEventListener('click', e => {
   const t = e.target, pick = t.closest('[data-place]');
   if (pick) setPlace(places.find(p => p.id === pick.dataset.place));
   if (t.id === 'here') useHere();
   if (t.dataset.remove) setTimes(times.filter(x => x !== t.dataset.remove));
   if (t.id === 'csv') give(`weather-checks-${dayKey(new Date())}.csv`, 'text/csv', csv());
-  if (t.id === 'backup') give(`weather-backup-${dayKey(new Date())}.json`, 'application/json', JSON.stringify({ app: 'road-weather-log', version: 1, checks }));
+  if (t.id === 'backup') backup().then(() => { if ($('lastCopy')) $('lastCopy').innerHTML = lastCopy(); });
 });
 $('view').addEventListener('submit', e => { e.preventDefault(); if ($('newTime').value) setTimes([...times, $('newTime').value]); });
 $('view').addEventListener('input', e => { if (e.target.id === 'find') $('areas').innerHTML = areaList(e.target.value); });
