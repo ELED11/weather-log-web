@@ -38,7 +38,8 @@ function home() {
   $('area').innerHTML = place ? `Monitoring <b>${esc(place.name)}</b> <a href="#area">Change</a>` : '';
   if (!busy) $('go').textContent = place ? 'Check weather now' : 'Choose your township';
   $('nudge').hidden = !copyDue(now);
-  $('nudgeText').textContent = `${copied ? `Your last backup was ${shortDate(copied)}.` : "You haven't saved a backup yet."} Your checks are only on this phone, so keep a copy somewhere safe, such as iCloud Drive or email.`;
+  if (!$('nudge').hidden) copies();
+  $('nudgeText').textContent = `${copied ? `Your last backup was ${shortDate(copied)}.` : "You haven't saved a backup yet."} Your checks are only on this phone. Tap below, choose Mail, and send the backup and spreadsheet to yourself.`;
   const hm = `${pad(now.getHours())}:${pad(now.getMinutes())}`, next = times.find(t => t > hm);
   $('next').textContent = !times.length ? '' : next ? `Next planned check: ${label(next)}` : 'No more planned checks today';
   $('today').innerHTML = done.map(checkRow).join('') || '<li class="none">No checks yet today</li>';
@@ -58,9 +59,29 @@ function remember(key, value) {
   try { localStorage.setItem(key, value); } catch { /* storage off */ }
 }
 
-async function backup() {
-  const now = new Date();
-  const ok = await give(`weather-backup-${dayKey(now)}.json`, 'application/json', JSON.stringify({ app: 'road-weather-log', version: 1, checks }));
+// Compressed, because the original records would soon make the file too big to email.
+async function backupFile() {
+  const text = JSON.stringify({ app: 'road-weather-log', version: 1, times, place, checks }), name = `weather-backup-${dayKey(new Date())}.json`;
+  if (!globalThis.CompressionStream) return new File([text], name, { type: 'application/json' });
+  const packed = await new Response(new Blob([text]).stream().pipeThrough(new CompressionStream('gzip'))).blob();
+  return new File([packed], `${name}.gz`, { type: 'application/gzip' });
+}
+const sheetFile = () => new File([csv()], `weather-checks-${dayKey(new Date())}.csv`, { type: 'text/csv' });
+
+// Built before the button is tapped: phones only open the share sheet straight after a tap.
+let prepared = {};
+function copies() {
+  const key = JSON.stringify([dayKey(new Date()), checks.length, checks[0]?.id, times, place]);
+  if (prepared.key !== key) {
+    prepared = { key, files: backupFile().then(b => [b, sheetFile()]) };
+    prepared.files.catch(() => { prepared = {}; });
+  }
+  return prepared.files;
+}
+
+async function saveCopies(withSheet) {
+  const now = new Date(), files = await copies();
+  const ok = await give(withSheet ? files : files.slice(0, 1));
   if (ok) remember('copied', now.toISOString());
   return ok;
 }
@@ -126,10 +147,11 @@ function settings() {
   return `<h1>Settings</h1><section><h2>Your township</h2><p>${place ? esc(place.name) : 'Not chosen yet'}. <a href="#area">${place ? 'Change' : 'Choose'}</a></p></section><section><h2>Planned check times</h2><p>The main screen shows which one is next. This app can't send alerts, so set phone alarms if you want reminders.</p>
     <ul>${times.map(t => `<li class="time"><b>${esc(label(t))}</b><button class="plain" data-remove="${esc(t)}">Remove</button></li>`).join('') || '<li class="none">None set</li>'}</ul>
     <form id="addTime"><label for="newTime">Add a time</label><input id="newTime" type="time" required><button>Add</button></form></section>
-    <section><h2>Copies of your log</h2><p>Your checks are stored only on this phone. The app reminds you to save a full backup every three months. Keep it somewhere else, such as iCloud Drive or email.</p>
+    <section><h2>Copies of your log</h2><p>Your checks are stored only on this phone. Every three months the app reminds you to email yourself both files: the full backup, which this app can restore, and the spreadsheet, for reading and sharing.</p>
     <p id="lastCopy">${lastCopy()}</p>
+    <button id="both">Email my copies</button><p>Choose Mail on the next screen and send it to yourself.</p>
     <button id="csv">Export spreadsheet</button><button id="backup">Save full backup</button>
-    <label class="file">Restore from a backup<input id="restore" type="file" accept=".json,application/json"></label><p id="note" role="status"></p></section>${CREDIT}`;
+    <label class="file">Restore from a backup<input id="restore" type="file"></label><p id="note" role="status"></p></section>${CREDIT}`;
 }
 
 const CREDIT = `<p class="credit">Data Source: Environment and Climate Change Canada, under its <a href="https://eccc-msc.github.io/open-data/licence/readme_en/">Data Services End-use Licence</a>. Not endorsed by Environment Canada. Place names: Natural Resources Canada, <a href="https://open.canada.ca/en/open-government-licence-canada">Open Government Licence – Canada</a>.</p>`;
@@ -151,7 +173,8 @@ function route() {
   const h = location.hash.slice(1), main = !h;
   $('home').hidden = !main; $('page').hidden = main;
   if (main) home();
-  else $('view').innerHTML = h === 'history' ? history() : h === 'settings' ? settings() : h === 'area' ? areaPage()
+  if (h === 'settings' && checks.length) copies();
+  if (!main) $('view').innerHTML = h === 'history' ? history() : h === 'settings' ? settings() : h === 'area' ? areaPage()
     : h.startsWith('check-') ? detail(checks.find(c => c.id === h.slice(6))) : '<h1>Page not found</h1>';
 }
 
@@ -182,13 +205,15 @@ async function checkNow() {
 }
 
 /** Resolves to false if the person closed the share sheet without choosing anything. */
-async function give(name, type, text) {
-  const file = new File([text], name, { type });
-  if (navigator.canShare?.({ files: [file] })) {
-    try { await navigator.share({ files: [file] }); return true; } catch (e) { if (e.name === 'AbortError') return false; }
+async function give(files) {
+  if (navigator.canShare?.({ files })) {
+    try { await navigator.share({ files }); return true; } catch (e) { if (e.name === 'AbortError') return false; }
   }
-  const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(file), download: name });
-  a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  for (const file of files) {
+    const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(file), download: file.name });
+    a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    await new Promise(r => setTimeout(r, 300));
+  }
   return true;
 }
 
@@ -210,7 +235,9 @@ function csv() {
 
 async function restore(file) {
   try {
-    const list = JSON.parse(await file.text()).checks, have = new Set(checks.map(c => c.id));
+    const head = new Uint8Array(await file.slice(0, 2).arrayBuffer()), zipped = head[0] === 0x1f && head[1] === 0x8b;
+    const saved = JSON.parse(await (zipped ? new Response(file.stream().pipeThrough(new DecompressionStream('gzip'))) : file).text());
+    const list = saved.checks, have = new Set(checks.map(c => c.id));
     const good = c => c && [c.id, c.time, c.day, c.raw].every(x => typeof x === 'string') && !isNaN(Date.parse(c.time)) && /^\d{4}-\d\d-\d\d$/.test(c.day)
       && [c.area?.id, c.area?.name, c.area?.region].every(x => typeof x === 'string') && Number.isFinite(c.distanceKm)
       && (!c.place || (typeof c.place.name === 'string' && Number.isFinite(c.place.lat) && Number.isFinite(c.place.lon)))
@@ -218,6 +245,11 @@ async function restore(file) {
     if (!list.every(good)) throw 0;
     const fresh = list.filter(c => !have.has(c.id) && have.add(c.id));
     await addMany(fresh); checks = await allChecks();
+    // Settings come back too, but never replace ones already chosen on this phone.
+    const p = saved.place, okPlace = p && [p.id, p.name, p.county, p.area].every(x => typeof x === 'string') && Number.isFinite(p.lat) && Number.isFinite(p.lon);
+    if (!place && okPlace) { place = p; try { localStorage.setItem('place', JSON.stringify(p)); } catch { /* storage off */ } }
+    const good24 = Array.isArray(saved.times) ? saved.times.filter(t => /^([01]\d|2[0-3]):[0-5]\d$/.test(t)) : [];
+    if (!times.length && good24.length) setTimes(good24); // redraws the page, so it comes before the note
     // Everything here is in that file, so it counts as a copy up to its newest check.
     if (list.length && checks.length === new Set(list.map(c => c.id)).size && !(copied > checks[0].time)) remember('copied', checks[0].time);
     $('note').textContent = `Restored ${fresh.length} check${fresh.length === 1 ? '' : 's'}. ${list.length - fresh.length} already here.`;
@@ -251,15 +283,15 @@ function useHere() {
 }
 
 $('go').onclick = checkNow;
-$('nudgeSave').onclick = async () => { if (await backup()) $('saved').textContent = "Backup saved. You'll be reminded again in three months."; home(); };
+$('nudgeSave').onclick = async () => { if (await saveCopies(true)) $('saved').textContent = "Done. You'll be reminded again in three months."; home(); };
 $('nudgeLater').onclick = () => { remember('snoozed', new Date(Date.now() + 7 * 864e5).toISOString()); home(); };
 $('view').addEventListener('click', e => {
   const t = e.target, pick = t.closest('[data-place]');
   if (pick) setPlace(places.find(p => p.id === pick.dataset.place));
   if (t.id === 'here') useHere();
   if (t.dataset.remove) setTimes(times.filter(x => x !== t.dataset.remove));
-  if (t.id === 'csv') give(`weather-checks-${dayKey(new Date())}.csv`, 'text/csv', csv());
-  if (t.id === 'backup') backup().then(() => { if ($('lastCopy')) $('lastCopy').innerHTML = lastCopy(); });
+  if (t.id === 'csv') give([sheetFile()]);
+  if (t.id === 'backup' || t.id === 'both') saveCopies(t.id === 'both').then(() => { if ($('lastCopy')) $('lastCopy').innerHTML = lastCopy(); });
 });
 $('view').addEventListener('submit', e => { e.preventDefault(); if ($('newTime').value) setTimes([...times, $('newTime').value]); });
 $('view').addEventListener('input', e => { if (e.target.id === 'find') $('areas').innerHTML = areaList(e.target.value); });
