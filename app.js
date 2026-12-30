@@ -14,6 +14,10 @@ const temp = c => c === null || c === undefined ? null : `${c}°C`;
 const required = k => { const m = Number(k.slice(5, 7)); return m >= 5 && m <= 9 ? 1 : 3; };
 
 let checks = [], busy = false;
+// Weather that has been shown but not logged. It is dropped once it's too old to stand as a current check.
+let draft = null;
+const DRAFT_LIFE = 30 * 60e3;
+const liveDraft = () => draft && Date.now() - Date.parse(draft.shownAt) < DRAFT_LIFE ? draft : null;
 let times = [];
 let copied = null, snoozed = null; // when the last full backup was saved, and when to nudge again after "Remind me in a week"
 let place = null, areas = [], places = [];
@@ -36,7 +40,10 @@ function home() {
   document.body.classList.toggle('covered', done.length >= need);
   $('pips').innerHTML = Array.from({ length: Math.max(need, done.length) }, (_, i) => `<i class="${i < done.length ? 'on' : ''}"></i>`).join('');
   $('area').innerHTML = place ? `Monitoring <b>${esc(place.name)}</b> <a href="#area">Change</a>` : '';
-  if (!busy) $('go').textContent = place ? 'Check weather now' : 'Choose your township';
+  const waiting = !busy && !!liveDraft();
+  $('unfinished').hidden = !waiting;
+  document.body.classList.toggle('waiting', waiting);
+  if (!busy) $('go').textContent = !place ? 'Choose your township' : waiting ? 'Get the weather again' : 'Check weather now';
   $('nudge').hidden = !copyDue(now);
   if (!$('nudge').hidden) copies();
   $('nudgeText').textContent = `${copied ? `Your last backup was ${shortDate(copied)}.` : "You haven't saved a backup yet."} Your checks are only on this phone. Tap below, choose Mail, and send the backup and spreadsheet to yourself.`;
@@ -117,28 +124,31 @@ function spotSection(c, when) {
     + `<details><summary>Hour by hour</summary>${rows(s.hourly.map(h => [when(h.time), `${temp(h.tempC)}${h.gustKmh ? `, gusts ${h.gustKmh} km/h` : ''}`]))}</details>`;
 }
 
-function detail(c) {
+function detail(c, isDraft) {
   if (!c) return '<h1>Check not found</h1>';
-  const s = c.snapshot, old = s.observedAt && Date.parse(c.time) - Date.parse(s.observedAt) > 3 * 3600e3;
+  const s = c.snapshot, old = s.observedAt && Date.parse(c.time ?? c.shownAt) - Date.parse(s.observedAt) > 3 * 3600e3;
   const when = t => t ? new Date(t).toLocaleString('en-CA', { dateStyle: 'medium', timeStyle: 'short' }) : 'Not reported';
+  const exact = t => new Date(t).toLocaleString('en-CA', { dateStyle: 'medium', timeStyle: 'medium' });
   const day = (title, key) => `<section><h2>${title}</h2>${s.periods.filter(p => p.day === key).map(p => `<h3>${esc(p.name)}</h3>${rows([
     p.highC !== null && ['High', temp(p.highC)], p.lowC !== null && ['Low', temp(p.lowC)],
     ['Precipitation', p.precipTypes.join(', ') || 'None forecast'],
     ['Amount', p.precipAmount ?? 'No amount forecast'],
     ['Max gust', p.maxGustKmh ? `${p.maxGustKmh} km/h` : 'No gusts forecast']])}<p>${esc(p.summary)}</p>`).join('') || '<p>No forecast periods</p>'}</section>`;
-  return `<h1>${esc(clock(c.time))}</h1><p>${esc(longDay(c.day))}</p>
+  return `${isDraft ? `<h1>Read, then log</h1><p><b>${esc(c.place.name)}</b><br>This isn't logged until you press the button at the bottom.</p><p id="error2" role="alert"></p>`
+    : `<h1>${esc(clock(c.time))}</h1><p>${esc(longDay(c.day))}</p>`}
     ${s.warnings.length ? `<p class="warn"><b>In effect:</b> ${esc(s.warnings.join(', '))}</p>` : ''}
     ${spotSection(c, when)}${c.place ? `<h1 class="split">Official area forecast</h1><p>Written by Environment Canada for ${esc(s.locationName)}.</p>` : ''}
     <section><h2>Reported conditions</h2>${rows([['Temperature', temp(s.currentTempC) ?? 'Not reported'], ['Conditions', s.currentCondition ?? 'Not reported'],
       ['Wind', s.currentWindKmh === null ? 'Not reported' : `${s.currentWindKmh} km/h`], ['Wind gust', s.currentGustKmh ? `${s.currentGustKmh} km/h` : 'None reported'],
       ['Station', s.stationName ?? 'Not reported'], ['Observed', when(s.observedAt) + (old ? ' (over 3 hours old)' : '')]])}</section>
     ${day('Today', 'today')}${day('Tomorrow', 'tomorrow')}
-    <section><h2>Proof</h2>${rows([['Phone time', when(c.time)], ['Environment Canada time', when(c.serverTime)],
+    <section><h2>Proof</h2>${rows([c.shownAt && ['Weather shown', exact(c.shownAt)], !isDraft && [c.shownAt ? 'Read and logged' : 'Phone time', c.shownAt ? exact(c.time) : when(c.time)], ['Environment Canada time', when(c.serverTime)],
       ['Monitored', c.place ? c.place.name : c.area.name], c.place && ['Spot', `${c.place.lat.toFixed(4)}, ${c.place.lon.toFixed(4)}`],
       c.spot && ['Exact-spot forecast', `${c.spot.model} model, run ${when(c.spot.run)}, grid point ${c.spot.gridKm} km away`],
       ['Official forecast area', `${c.area.name} (${c.area.region})`],
       c.sourceId !== c.area.id && ['Forecast from', `${s.locationName}, ${Math.round(c.distanceKm)} km away, because the forecast for ${c.area.name} was outdated`], ['Forecast issued', when(s.forecastIssuedAt)]])}
-    <details><summary>Original Environment Canada record</summary><pre>${esc(JSON.stringify(JSON.parse(c.raw), null, 1))}</pre></details></section>`;
+    <details><summary>Original Environment Canada record</summary><pre>${esc(JSON.stringify(JSON.parse(c.raw), null, 1))}</pre></details></section>
+    ${isDraft ? `<div id="logBox"><button id="log">I've read this. Log my check</button></div>` : ''}`;
 }
 
 const lastCopy = () => copied ? `Last full backup: ${esc(shortDate(copied))}` : 'No full backup saved yet';
@@ -175,13 +185,14 @@ function route() {
   if (main) home();
   if (h === 'settings' && checks.length) copies();
   if (!main) $('view').innerHTML = h === 'history' ? history() : h === 'settings' ? settings() : h === 'area' ? areaPage()
+    : h === 'review' ? (liveDraft() ? detail(draft, true) : '<h1>Nothing to log</h1><p>This weather is out of date or was already logged. Go back and check again.</p>')
     : h.startsWith('check-') ? detail(checks.find(c => c.id === h.slice(6))) : '<h1>Page not found</h1>';
 }
 
 async function checkNow() {
   if (busy) return;
   if (!place) { location.hash = 'area'; return; }
-  busy = true; $('go').disabled = true; $('error').textContent = '';
+  busy = true; $('go').disabled = true; $('error').textContent = $('saved').textContent = '';
   try {
     $('go').textContent = 'Getting the weather…';
     const area = areas.find(a => a.id === place.area);
@@ -191,17 +202,31 @@ async function checkNow() {
       fetchSpot(place, started, n => { $('go').textContent = `Getting the weather… ${n}%`; }).catch(skip),
       fetchStation(place, started).catch(skip), fetchAlerts(place, started).catch(skip)]);
     if (alerts) w.snapshot.warnings = alerts;
-    const now = new Date();
-    const check = { id: `${now.getTime()}-${Math.random().toString(36).slice(2, 8)}`, time: now.toISOString(), day: dayKey(now),
-      timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-      place: { ...place }, area: { ...area }, spot, station, ...w };
-    try { await addCheck(check); } catch { throw new Error("The phone couldn't save this check. Free up some storage and try again."); }
-    checks = await allChecks();
-    navigator.storage?.persist?.().catch(() => {});
-    location.hash = `check-${check.id}`;
+    draft = { shownAt: new Date().toISOString(), place: { ...place }, area: { ...area }, spot, station, ...w };
+    location.hash = 'review';
   } catch (e) { $('error').textContent = e.message; }
   busy = false; $('go').disabled = false;
   route();
+}
+
+/** Logs the weather on screen. The check's time is when the button was pressed. */
+async function logDraft() {
+  if (!liveDraft()) { route(); scrollTo(0, 0); return; }
+  $('log').disabled = true;
+  const now = new Date(), check = { id: `${now.getTime()}-${Math.random().toString(36).slice(2, 8)}`, time: now.toISOString(), day: dayKey(now),
+    timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, ...draft };
+  try { await addCheck(check); } catch {
+    $('log').disabled = false;
+    $('error').textContent = $('error2').textContent = "The phone couldn't save this check. Free up some storage and try again.";
+    scrollTo(0, 0);
+    return;
+  }
+  draft = null;
+  checks = await allChecks();
+  navigator.storage?.persist?.().catch(() => {});
+  $('error').textContent = '';
+  $('saved').textContent = `Check logged at ${clock(check.time)}`;
+  location.hash = '';
 }
 
 /** Resolves to false if the person closed the share sheet without choosing anything. */
@@ -222,7 +247,7 @@ function csv() {
   const join = (c, day, get) => c.snapshot.periods.filter(p => p.day === day).map(p => `${p.name}: ${get(p)}`).join(' | ');
   const temps = p => [p.highC !== null && `high ${p.highC}`, p.lowC !== null && `low ${p.lowC}`].filter(Boolean).join(', ');
   const spot = (c, day, get) => { const p = c.spot?.periods.find(x => x.day === day); return p ? get(p) : ''; };
-  const cols = [['Date', c => c.day], ['Time', c => clock(c.time)], ['Time zone', c => c.timeZone], ['Monitored', c => (c.place ?? c.area).name],
+  const cols = [['Date', c => c.day], ['Time', c => clock(c.time)], ['Weather shown', c => c.shownAt && new Date(c.shownAt).toLocaleTimeString('en-CA')], ['Logged', c => new Date(c.time).toLocaleTimeString('en-CA')], ['Time zone', c => c.timeZone], ['Monitored', c => (c.place ?? c.area).name],
     ['Estimated temp now C', c => c.spot?.nowC], ['Nearest station', c => c.station && `${c.station.name}, ${c.station.km} km`], ['Station temp C', c => c.station?.tempC],
     ...[['today', 'Rest of today'], ['tomorrow', 'Tomorrow']].flatMap(([d, n]) => [[`${n} high C`, c => spot(c, d, p => p.highC)], [`${n} low C`, c => spot(c, d, p => p.lowC)],
       [`${n} precipitation`, c => spot(c, d, amount)], [`${n} max gust km/h`, c => spot(c, d, p => p.maxGustKmh ?? 'none forecast')]]),
@@ -283,12 +308,14 @@ function useHere() {
 }
 
 $('go').onclick = checkNow;
+$('finish').onclick = () => { location.hash = 'review'; };
 $('nudgeSave').onclick = async () => { if (await saveCopies(true)) $('saved').textContent = "Done. You'll be reminded again in three months."; home(); };
 $('nudgeLater').onclick = () => { remember('snoozed', new Date(Date.now() + 7 * 864e5).toISOString()); home(); };
 $('view').addEventListener('click', e => {
   const t = e.target, pick = t.closest('[data-place]');
   if (pick) setPlace(places.find(p => p.id === pick.dataset.place));
   if (t.id === 'here') useHere();
+  if (t.id === 'log') logDraft();
   if (t.dataset.remove) setTimes(times.filter(x => x !== t.dataset.remove));
   if (t.id === 'csv') give([sheetFile()]);
   if (t.id === 'backup' || t.id === 'both') saveCopies(t.id === 'both').then(() => { if ($('lastCopy')) $('lastCopy').innerHTML = lastCopy(); });
