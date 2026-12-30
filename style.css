@@ -43,7 +43,7 @@ small{display:block;font-size:15px;color:var(--soft)}
 #install,.warn{margin-top:26px;padding:14px;border-radius:12px;background:light-dark(#e3f1f6,#1b323c)}
 .warn{background:#ffd21f;color:#14242b}
 dl{margin:0}dl div{display:flex;justify-content:space-between;gap:16px;border-top:1px solid var(--line);padding:8px 0}
-dt{color:var(--soft)}dd{margin:0;text-align:right;font-weight:600}dd::first-letter{text-transform:uppercase}
+dt{color:var(--soft);flex:none;max-width:50%}dd{margin:0;text-align:right;font-weight:600}dd::first-letter{text-transform:uppercase}
 form{display:grid;grid-template-columns:1fr auto;gap:8px;margin-top:14px}form label{grid-column:1/-1}
 form button{width:auto;margin:0}
 input[type=time],input[type=search]{width:100%;font:inherit;min-height:48px;border:2px solid var(--line);border-radius:12px;padding:0 12px;background:var(--bg);color:var(--ink)}
