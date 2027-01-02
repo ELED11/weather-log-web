@@ -114,22 +114,24 @@ const amount = p => [p.snowMm && `snow about ${p.snowMm < 0.5 ? 'a trace' : `${M
 function spotSection(c, when) {
   if (!c.place) return ''; // checks made before exact-spot forecasts
   const s = c.spot, st = c.station;
-  const measured = st ? [['Nearest official station', `${st.name.toLowerCase().replace(/\b[a-z]/g, x => x.toUpperCase())}, ${st.km} km away`],
+  const measured = st ? [['Nearest weather station', `${st.name.toLowerCase().replace(/\b[a-z]/g, x => x.toUpperCase())}, ${st.km} km away`],
     ['Measured temperature', temp(st.tempC)], st.windKmh !== null && ['Measured wind', `${st.windKmh} km/h`], ['Measured at', when(st.time)]]
-    : [['Nearest official station', 'No reading available']];
-  if (!s) return `<section><h2>Your area right now</h2><p class="warn">The exact-spot forecast wasn't available for this check. The official area forecast below was saved.</p>${rows(measured)}</section>`;
-  return `<section><h2>Your area right now</h2>${rows([['Estimated temperature', temp(s.nowC)], ...measured])}</section>`
-    + s.periods.map(p => `<section><h2>${p.day === 'today' ? 'Rest of today' : 'Tomorrow'} in your area</h2>${rows([['High', temp(p.highC)], ['Low', temp(p.lowC)],
+    : [['Nearest weather station', 'No reading available']];
+  const top = '<h1 class="split">Forecast for your township</h1>';
+  if (!s) return `${top}<section><h2>Right now</h2><p class="warn">The township forecast wasn't available for this check. The regional forecast below was saved.</p>${rows(measured)}</section>`;
+  return `${top}<section><h2>Right now</h2>${rows([['Estimated temperature', temp(s.nowC)], ...measured])}</section>`
+    + s.periods.map(p => `<section><h2>${p.day === 'today' ? 'Rest of today' : 'Tomorrow'}</h2>${rows([['High', temp(p.highC)], ['Low', temp(p.lowC)],
       ['Precipitation', amount(p)], ['Max gust', p.maxGustKmh ? `${p.maxGustKmh} km/h` : 'No gusts forecast'], !p.whole && ['Forecast ends', when(p.until)]])}</section>`).join('')
     + `<details><summary>Hour by hour</summary>${rows(s.hourly.map(h => [when(h.time), `${temp(h.tempC)}${h.gustKmh ? `, gusts ${h.gustKmh} km/h` : ''}`]))}</details>`;
 }
 
+/** The regional forecast shows only its words when there's a township forecast. Its numbers are saved either way. */
 function detail(c, isDraft) {
   if (!c) return '<h1>Check not found</h1>';
   const s = c.snapshot, old = s.observedAt && Date.parse(c.time ?? c.shownAt) - Date.parse(s.observedAt) > 3 * 3600e3;
   const when = t => t ? new Date(t).toLocaleString('en-CA', { dateStyle: 'medium', timeStyle: 'short' }) : 'Not reported';
   const exact = t => new Date(t).toLocaleString('en-CA', { dateStyle: 'medium', timeStyle: 'medium' });
-  const day = (title, key) => `<section><h2>${title}</h2>${s.periods.filter(p => p.day === key).map(p => `<h3>${esc(p.name)}</h3>${rows([
+  const day = (title, key) => `<section><h2>${title}</h2>${s.periods.filter(p => p.day === key).map(p => `<h3>${esc(p.name)}</h3>${c.spot ? '' : rows([
     p.highC !== null && ['High', temp(p.highC)], p.lowC !== null && ['Low', temp(p.lowC)],
     ['Precipitation', p.precipTypes.join(', ') || 'None forecast'],
     ['Amount', p.precipAmount ?? 'No amount forecast'],
@@ -137,16 +139,16 @@ function detail(c, isDraft) {
   return `${isDraft ? `<h1>Read, then log</h1><p><b>${esc(c.place.name)}</b><br>This isn't logged until you press the button at the bottom.</p><p id="error2" role="alert"></p>`
     : `<h1>${esc(clock(c.time))}</h1><p>${esc(longDay(c.day))}</p>`}
     ${s.warnings.length ? `<p class="warn"><b>In effect:</b> ${esc(s.warnings.join(', '))}</p>` : ''}
-    ${spotSection(c, when)}${c.place ? `<h1 class="split">Official area forecast</h1><p>Written by Environment Canada for ${esc(s.locationName)}.</p>` : ''}
-    <section><h2>Reported conditions</h2>${rows([['Temperature', temp(s.currentTempC) ?? 'Not reported'], ['Conditions', s.currentCondition ?? 'Not reported'],
+    ${spotSection(c, when)}${c.place ? `<h1 class="split">Environment Canada's regional forecast (${esc(s.locationName)})</h1>` : ''}
+    ${c.spot && c.station ? '' : `<section><h2>Reported conditions</h2>${rows([['Temperature', temp(s.currentTempC) ?? 'Not reported'], ['Conditions', s.currentCondition ?? 'Not reported'],
       ['Wind', s.currentWindKmh === null ? 'Not reported' : `${s.currentWindKmh} km/h`], ['Wind gust', s.currentGustKmh ? `${s.currentGustKmh} km/h` : 'None reported'],
-      ['Station', s.stationName ?? 'Not reported'], ['Observed', when(s.observedAt) + (old ? ' (over 3 hours old)' : '')]])}</section>
+      ['Station', s.stationName ?? 'Not reported'], ['Observed', when(s.observedAt) + (old ? ' (over 3 hours old)' : '')]])}</section>`}
     ${day('Today', 'today')}${day('Tomorrow', 'tomorrow')}
     <section><h2>Proof</h2>${rows([c.shownAt && ['Weather shown', exact(c.shownAt)], !isDraft && [c.shownAt ? 'Read and logged' : 'Phone time', c.shownAt ? exact(c.time) : when(c.time)], ['Environment Canada time', when(c.serverTime)],
       ['Monitored', c.place ? c.place.name : c.area.name], c.place && ['Spot', `${c.place.lat.toFixed(4)}, ${c.place.lon.toFixed(4)}`],
-      c.spot && ['Exact-spot forecast', `${c.spot.model} model, run ${when(c.spot.run)}, grid point ${c.spot.gridKm} km away`],
-      ['Official forecast area', `${c.area.name} (${c.area.region})`],
-      c.sourceId !== c.area.id && ['Forecast from', `${s.locationName}, ${Math.round(c.distanceKm)} km away, because the forecast for ${c.area.name} was outdated`], ['Forecast issued', when(s.forecastIssuedAt)]])}
+      c.spot && ['Township forecast', `${c.spot.model} model, run ${when(c.spot.run)}, grid point ${c.spot.gridKm} km away`],
+      ['Regional forecast area', `${c.area.name} (${c.area.region})`],
+      c.sourceId !== c.area.id && ['Forecast from', `${s.locationName}, ${Math.round(c.distanceKm)} km away, because the forecast for ${c.area.name} was outdated`], ['Regional forecast issued', when(s.forecastIssuedAt)]])}
     <details><summary>Original Environment Canada record</summary><pre>${esc(JSON.stringify(JSON.parse(c.raw), null, 1))}</pre></details></section>
     ${isDraft ? `<div id="logBox"><button id="log">I've read this. Log my check</button></div>` : ''}`;
 }
@@ -251,10 +253,10 @@ function csv() {
     ['Estimated temp now C', c => c.spot?.nowC], ['Nearest station', c => c.station && `${c.station.name}, ${c.station.km} km`], ['Station temp C', c => c.station?.tempC],
     ...[['today', 'Rest of today'], ['tomorrow', 'Tomorrow']].flatMap(([d, n]) => [[`${n} high C`, c => spot(c, d, p => p.highC)], [`${n} low C`, c => spot(c, d, p => p.lowC)],
       [`${n} precipitation`, c => spot(c, d, amount)], [`${n} max gust km/h`, c => spot(c, d, p => p.maxGustKmh ?? 'none forecast')]]),
-    ['Official forecast area', c => c.snapshot.locationName], ['Forecast issued', c => c.snapshot.forecastIssuedAt], ['Reported temp C', c => c.snapshot.currentTempC],
+    ['Regional forecast area', c => c.snapshot.locationName], ['Forecast issued', c => c.snapshot.forecastIssuedAt], ['Reported temp C', c => c.snapshot.currentTempC],
     ['Conditions', c => c.snapshot.currentCondition], ['Current gust km/h', c => c.snapshot.currentGustKmh], ['Warnings', c => c.snapshot.warnings.join('; ')],
-    ...['today', 'tomorrow'].flatMap(d => [[`Official ${d} temps C`, c => join(c, d, temps)], [`Official ${d} precipitation`, c => join(c, d, p => p.precipTypes.join(', ') || 'none forecast')],
-      [`Official ${d} amount`, c => join(c, d, p => p.precipAmount ?? 'No amount forecast')], [`Official ${d} max gust km/h`, c => join(c, d, p => p.maxGustKmh ?? 'none forecast')]])];
+    ...['today', 'tomorrow'].flatMap(d => [[`Regional ${d} temps C`, c => join(c, d, temps)], [`Regional ${d} precipitation`, c => join(c, d, p => p.precipTypes.join(', ') || 'none forecast')],
+      [`Regional ${d} amount`, c => join(c, d, p => p.precipAmount ?? 'No amount forecast')], [`Regional ${d} max gust km/h`, c => join(c, d, p => p.maxGustKmh ?? 'none forecast')]])];
   return '\ufeff' + [cols.map(c => cell(c[0])), ...[...checks].reverse().map(k => cols.map(c => cell(c[1](k))))].map(r => r.join(',')).join('\r\n');
 }
 
