@@ -52,12 +52,12 @@ function home() {
   $('today').innerHTML = done.map(checkRow).join('') || '<li class="none">No checks yet today</li>';
 }
 
-/** A copy is due three months after the last backup, or after the first check if there has never been one. */
+/** A copy is due on the last day of the month, counting from the last backup, or from the first check if there has never been one.
+ * A backup made on that day covers the month, so the next one is due a month later. */
 function copyDue(now) {
   if (!checks.length || (copied && checks[0].time <= copied) || (snoozed && now < new Date(snoozed))) return false;
-  const due = new Date(copied ?? checks.at(-1).time);
-  due.setMonth(due.getMonth() + 3);
-  return now >= due;
+  const from = new Date(copied ?? checks.at(-1).time), lastDay = add => new Date(from.getFullYear(), from.getMonth() + add + 1, 0);
+  return now >= (lastDay(0) > from ? lastDay(0) : lastDay(1));
 }
 const shortDate = t => new Date(t).toLocaleDateString('en-CA', { dateStyle: 'long' });
 
@@ -157,7 +157,7 @@ function settings() {
   return `<h1>Settings</h1><section><h2>Your township</h2><p>${place ? esc(place.name) : 'Not chosen yet'}. <a href="#area">${place ? 'Change' : 'Choose'}</a></p></section><section><h2>Planned check times</h2><p>The main screen shows which one is next. This app can't send alerts, so set phone alarms if you want reminders.</p>
     <ul>${times.map(t => `<li class="time"><b>${esc(label(t))}</b><button class="plain" data-remove="${esc(t)}">Remove</button></li>`).join('') || '<li class="none">None set</li>'}</ul>
     <form id="addTime"><label for="newTime">Add a time</label><input id="newTime" type="time" required><button>Add</button></form></section>
-    <section><h2>Copies of your log</h2><p>Your checks are stored only on this phone. Every three months the app reminds you to email yourself both files: the full backup, which this app can restore, and the spreadsheet, for reading and sharing.</p>
+    <section><h2>Copies of your log</h2><p>Your checks are stored only on this phone. At the end of each month the app reminds you to email yourself both files: the full backup, which this app can restore, and the spreadsheet, for reading and sharing.</p>
     <p id="lastCopy">${lastCopy()}</p>
     <button id="both">Email my copies</button><p>Choose Mail on the next screen and send it to yourself.</p>
     <button id="csv">Export spreadsheet</button><button id="backup">Save full backup</button>
@@ -309,7 +309,7 @@ function useHere() {
 
 $('go').onclick = checkNow;
 $('finish').onclick = () => { location.hash = 'review'; };
-$('nudgeSave').onclick = async () => { if (await saveCopies(true)) $('saved').textContent = "Done. You'll be reminded again in three months."; home(); };
+$('nudgeSave').onclick = async () => { if (await saveCopies(true)) $('saved').textContent = "Done. You'll be reminded again at the end of the month."; home(); };
 $('nudgeLater').onclick = () => { remember('snoozed', new Date(Date.now() + 7 * 864e5).toISOString()); home(); };
 $('view').addEventListener('click', e => {
   const t = e.target, pick = t.closest('[data-place]');
